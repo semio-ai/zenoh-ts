@@ -96,6 +96,14 @@ Any of these errors stops the plugin from starting.
   `connect` address, as in the example below, no public certificate can stand
   in for the router's.
 
+### Small messages sent at once
+
+The plugin sets `TCP_NODELAY` on every WebSocket connection it accepts, with or
+without `authentication`. A robot's state is a stream of small messages: TCP
+would otherwise hold each one back until the browser acknowledges the one
+before, which a browser that also sends can delay by 40 ms, and the state would
+arrive in bursts.
+
 ## Configuration
 
 The `authentication` section of `plugins/remote_api`:

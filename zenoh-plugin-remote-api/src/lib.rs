@@ -552,6 +552,12 @@ async fn run_websocket_server(
     };
 
     while let Ok((tcp_stream, sock_addr)) = server.accept().await {
+        // Each message is worth sending at once. Without this, TCP holds a small one back
+        // until the client acknowledges the one before, which a client can delay by 40 ms.
+        if let Err(err) = tcp_stream.set_nodelay(true) {
+            tracing::warn!("Unable to set TCP_NODELAY for {sock_addr}: {err}");
+        }
+
         let zenoh_runtime = zenoh_runtime.clone();
         let opt_tls_acceptor = opt_tls_acceptor.clone();
         let state_map2 = state_map.clone();
