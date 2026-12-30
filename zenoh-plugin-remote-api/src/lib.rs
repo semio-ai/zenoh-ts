@@ -535,6 +535,9 @@ async fn run_websocket_server(
     let mut opt_tls_acceptor: Option<TlsAcceptor> = None;
 
     if let Some((certs, key)) = opt_certs {
+        // Takes the process's provider, which the router this plugin is loaded in may have
+        // chosen. rustls prefers that each caller names one, and deprecates this for it.
+        #[allow(deprecated)]
         let config = rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(certs, key)

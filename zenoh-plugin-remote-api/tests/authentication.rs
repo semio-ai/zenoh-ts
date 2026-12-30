@@ -30,7 +30,7 @@ use futures::{SinkExt, StreamExt};
 use jsonwebtoken::{encode, get_current_timestamp, Algorithm, EncodingKey, Header};
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose, SanType,
+    KeyUsagePurpose, SanType, PKCS_ECDSA_P256_SHA256,
 };
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
@@ -111,7 +111,8 @@ impl Fixture {
 
         let fixture = Fixture {
             dir,
-            ticket_key: KeyPair::generate().unwrap(),
+            // ES256, which signs tickets, requires a P-256 key.
+            ticket_key: KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap(),
         };
         fixture.write("root.pem", &root.pem());
         fixture.write("gateway-ca.pem", &gateway.pem());
@@ -495,7 +496,7 @@ async fn upgrade_requires_a_valid_ticket_and_the_session_is_subject_to_the_acl()
         status_of(Client::connect(&router.url(None)).await),
         StatusCode::UNAUTHORIZED
     );
-    let stranger = KeyPair::generate().unwrap();
+    let stranger = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
     for bad in [
         "not-a-ticket".to_string(),
         Fixture::ticket_signed_by(&stranger, "alice", 300),

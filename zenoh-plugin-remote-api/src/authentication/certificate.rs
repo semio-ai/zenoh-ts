@@ -18,7 +18,7 @@ use rcgen::{
     KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
 };
 use rustls::{
-    crypto::ring::default_provider,
+    crypto::{ring, CryptoProvider},
     pki_types::{CertificateDer, PrivateKeyDer, UnixTime},
     server::WebPkiClientVerifier,
     RootCertStore,
@@ -160,12 +160,10 @@ impl ClientCertificateIssuer {
         roots
             .add(signing_certificate.clone().into_owned())
             .map_err(|e| zerror!("`signing_certificate` is not usable as a trust anchor: {e}"))?;
-        let verifier = WebPkiClientVerifier::builder_with_provider(
-            Arc::new(roots),
-            Arc::new(default_provider()),
-        )
-        .build()
-        .map_err(|e| zerror!("cannot build a client certificate verifier: {e}"))?;
+        let verifier =
+            WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::new(provider()))
+                .build()
+                .map_err(|e| zerror!("cannot build a client certificate verifier: {e}"))?;
         verifier
             .verify_client_cert(&issued, &[], UnixTime::now())
             .map_err(|e| {
@@ -175,6 +173,14 @@ impl ClientCertificateIssuer {
             })?;
         Ok(())
     }
+}
+
+/// The provider that checks the signatures of certificates: `ring`, the only one this crate
+/// enables. rustls deprecates it for key exchange, where it has no post-quantum algorithm;
+/// no key is exchanged with it here.
+#[allow(deprecated)]
+fn provider() -> CryptoProvider {
+    ring::default_provider()
 }
 
 /// Checks that `certificate` is a CA certificate allowed to sign client certificates, and
@@ -404,12 +410,10 @@ pub(crate) mod tests {
         // The verifier a Zenoh TLS listener with `enable_mtls` builds from its root CA.
         let mut roots = RootCertStore::empty();
         roots.add(pki.root.der().clone()).unwrap();
-        let verifier = WebPkiClientVerifier::builder_with_provider(
-            Arc::new(roots),
-            Arc::new(default_provider()),
-        )
-        .build()
-        .unwrap();
+        let verifier =
+            WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::new(provider()))
+                .build()
+                .unwrap();
         verifier
             .verify_client_cert(&chain[0], &chain[1..], UnixTime::now())
             .unwrap();
