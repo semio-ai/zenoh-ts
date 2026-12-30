@@ -689,9 +689,10 @@ async fn small_samples_reach_a_client_that_also_sends_without_delay() {
         }
     });
 
+    let deadline = Instant::now() + SAMPLES as u32 * PERIOD + PATIENCE;
     let mut delays = Vec::with_capacity(SAMPLES);
     while delays.len() < SAMPLES {
-        let message = tokio::time::timeout(PATIENCE, messages.next())
+        let message = tokio::time::timeout_at(deadline.into(), messages.next())
             .await
             .expect("a sample never arrived")
             .expect("WebSocket closed")
