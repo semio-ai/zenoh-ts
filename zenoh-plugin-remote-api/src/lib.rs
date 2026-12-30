@@ -535,6 +535,9 @@ async fn run_websocket_server(
     let mut opt_tls_acceptor: Option<TlsAcceptor> = None;
 
     if let Some((certs, key)) = opt_certs {
+        // Takes the process's provider, which the router this plugin is loaded in may have
+        // chosen. rustls prefers that each caller names one, and deprecates this for it.
+        #[allow(deprecated)]
         let config = rustls::ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(certs, key)
@@ -552,6 +555,12 @@ async fn run_websocket_server(
     };
 
     while let Ok((tcp_stream, sock_addr)) = server.accept().await {
+        // Each message is worth sending at once. Without this, TCP holds a small one back
+        // until the client acknowledges the one before, which a client can delay by 40 ms.
+        if let Err(err) = tcp_stream.set_nodelay(true) {
+            tracing::warn!("Unable to set TCP_NODELAY for {sock_addr}: {err}");
+        }
+
         let zenoh_runtime = zenoh_runtime.clone();
         let opt_tls_acceptor = opt_tls_acceptor.clone();
         let state_map2 = state_map.clone();

@@ -30,7 +30,7 @@ use futures::{SinkExt, StreamExt};
 use jsonwebtoken::{encode, get_current_timestamp, Algorithm, EncodingKey, Header};
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose, SanType,
+    KeyUsagePurpose, SanType, PKCS_ECDSA_P256_SHA256,
 };
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
@@ -111,7 +111,8 @@ impl Fixture {
 
         let fixture = Fixture {
             dir,
-            ticket_key: KeyPair::generate().unwrap(),
+            // ES256, which signs tickets, requires a P-256 key.
+            ticket_key: KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap(),
         };
         fixture.write("root.pem", &root.pem());
         fixture.write("gateway-ca.pem", &gateway.pem());
@@ -495,7 +496,7 @@ async fn upgrade_requires_a_valid_ticket_and_the_session_is_subject_to_the_acl()
         status_of(Client::connect(&router.url(None)).await),
         StatusCode::UNAUTHORIZED
     );
-    let stranger = KeyPair::generate().unwrap();
+    let stranger = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
     for bad in [
         "not-a-ticket".to_string(),
         Fixture::ticket_signed_by(&stranger, "alice", 300),
@@ -645,4 +646,72 @@ async fn without_authentication_sessions_bypass_the_acl() {
     assert!(observed.contains(&("demo/bob".into(), "from client".into())));
     assert!(client.received("demo/bob", "from router"));
     assert!(router.authenticated_links().await.is_empty());
+}
+
+/// TCP holds a small segment back while the one before it is unacknowledged, unless the
+/// socket disables that, and a client that also sends acknowledges up to 40 ms late, to
+/// carry the acknowledgement on its own next message. Samples closer together than that
+/// would arrive in bursts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn small_samples_reach_a_client_that_also_sends_without_delay() {
+    const SAMPLES: usize = 200;
+    const PERIOD: Duration = Duration::from_millis(5);
+    const TALK_PERIOD: Duration = Duration::from_millis(50);
+    const TYPICAL_DELAY: Duration = Duration::from_millis(5);
+
+    zenoh::init_log_from_env_or("error");
+    let fixture = Fixture::new("nodelay");
+    let router = Router::start(&fixture, free_port(), json!({})).await;
+    let mut client = Client::connect(&router.url(None)).await.unwrap();
+    client
+        .request(|s| wire::declare_subscriber(s, 1, "demo/alice"))
+        .await;
+
+    let start = Instant::now();
+    let observer = router.observer.clone();
+    let publisher = tokio::spawn(async move {
+        let mut period = tokio::time::interval(PERIOD);
+        for _ in 0..SAMPLES {
+            period.tick().await;
+            let sent = start.elapsed().as_micros().to_string();
+            observer.put("demo/alice", sent).await.unwrap();
+        }
+    });
+
+    let (mut requests, mut messages) = client.ws.split();
+    let talker = tokio::spawn(async move {
+        let mut period = tokio::time::interval(TALK_PERIOD);
+        for sequence in 2.. {
+            period.tick().await;
+            let put = wire::put(sequence, "demo/bob", "from client");
+            if requests.send(Message::binary(put)).await.is_err() {
+                return;
+            }
+        }
+    });
+
+    let deadline = Instant::now() + SAMPLES as u32 * PERIOD + PATIENCE;
+    let mut delays = Vec::with_capacity(SAMPLES);
+    while delays.len() < SAMPLES {
+        let message = tokio::time::timeout_at(deadline.into(), messages.next())
+            .await
+            .expect("a sample never arrived")
+            .expect("WebSocket closed")
+            .unwrap();
+        if let wire::Reply::Sample { payload, .. } = wire::parse(message.into_data().to_vec()) {
+            let sent = Duration::from_micros(payload.parse().unwrap());
+            delays.push(start.elapsed().saturating_sub(sent));
+        }
+    }
+    publisher.await.unwrap();
+    talker.abort();
+
+    // The median, so that a pause of the machine running the test does not count.
+    delays.sort();
+    let median = delays[SAMPLES / 2];
+    assert!(
+        median < TYPICAL_DELAY,
+        "samples typically arrive {median:?} after they are sent (at most {:?})",
+        delays[SAMPLES - 1]
+    );
 }
